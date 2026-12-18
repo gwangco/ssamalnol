@@ -1220,6 +1220,15 @@ create policy "ai_select_readable" on public.ai_recommendations
 
 drop policy if exists "ai_insert_member_planning" on public.ai_recommendations;
 
+-- 5.1 최소 권한 테이블 GRANT (최신 Supabase 환경에서 anon/authenticated 테이블 권한 명시)
+-- 비로그인(anon)은 공개 열람 테이블 SELECT만 가능하며 trip_invites/profiles 접근 자체를 차단한다.
+grant usage on schema public to anon, authenticated;
+grant select on public.trips, public.trip_members, public.places, public.votes, public.ai_recommendations to anon, authenticated;
+grant select, insert on public.profiles to authenticated;
+grant select on public.trip_invites to authenticated;
+grant insert, delete on public.places to authenticated;
+grant insert, update, delete on public.votes to authenticated;
+
 -- 6. Supabase Realtime 활성화 (trip_invites 제외, 변경빈도 높은 3개 테이블만 FULL)
 
 alter table public.trips replica identity full;
