@@ -1,20 +1,40 @@
--- 싸우지말고놀러가자 (싸말놀) Supabase PostgreSQL 스키마 및 RLS 정의
+-- 싸우지말고놀러가자 (싸말놀) Supabase PostgreSQL 스키마 및 RLS 정의 (v1.1)
 -- Supabase Dashboard > SQL Editor에 전체 복사 후 Run 으로 실행하세요.
 
 create extension if not exists pgcrypto;
+create schema if not exists private;
+
+-- PostgREST(/rest/v1/rpc)에는 노출되지 않지만 RLS 정책 평가에는 사용 가능하도록 권한 부여
+grant usage on schema private to anon, authenticated;
+
+-- 0. 문자열 정제 유틸리티 (제어문자·제로폭 공백 제거 및 trim)
+create or replace function private.clean_text(p_input text)
+returns text
+language sql
+immutable
+as $$
+  select btrim(
+    regexp_replace(
+      coalesce(p_input, ''),
+      E'[\\x00-\\x1F\\x7F\\u200B-\\u200D\\uFEFF\\u3164]',
+      '',
+      'g'
+    )
+  );
+$$;
 
 -- 1. 테이블 정의
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
-  nickname text not null check (char_length(btrim(nickname)) between 1 and 20),
+  nickname text not null check (char_length(nickname) between 1 and 20 and nickname = btrim(nickname)),
   updated_at timestamptz not null default now()
 );
 
 create table if not exists public.trips (
   id uuid primary key default gen_random_uuid(),
-  title text not null check (char_length(btrim(title)) between 1 and 40),
-  destination text not null check (char_length(btrim(destination)) between 1 and 30),
+  title text not null check (char_length(title) between 1 and 40 and title = btrim(title)),
+  destination text not null check (char_length(destination) between 1 and 30 and destination = btrim(destination)),
   start_date date not null,
   end_date date not null,
   status text not null default 'planning' check (status in ('planning', 'locked')),
@@ -38,7 +58,7 @@ create table if not exists public.trip_members (
   trip_id uuid not null references public.trips(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
   role text not null check (role in ('host', 'member')),
-  nickname text not null check (char_length(btrim(nickname)) between 1 and 20),
+  nickname text not null check (char_length(nickname) between 1 and 20 and nickname = btrim(nickname)),
   joined_at timestamptz not null default now(),
   unique (trip_id, user_id)
 );
@@ -47,8 +67,8 @@ create table if not exists public.places (
   id uuid primary key default gen_random_uuid(),
   trip_id uuid not null references public.trips(id) on delete cascade,
   created_by uuid not null references auth.users(id) on delete cascade,
-  creator_nickname text not null check (char_length(btrim(creator_nickname)) between 1 and 20),
-  name text not null check (char_length(btrim(name)) between 1 and 50),
+  creator_nickname text not null check (char_length(creator_nickname) between 1 and 20),
+  name text not null check (char_length(name) between 1 and 50 and name = btrim(name)),
   category text not null check (category in ('food', 'sightseeing', 'cafe', 'stay', 'etc')),
   memo text not null default '' check (char_length(memo) <= 200),
   estimated_cost integer not null default 0 check (estimated_cost >= 0 and estimated_cost <= 100000000),
@@ -56,7 +76,9 @@ create table if not exists public.places (
   status text not null default 'proposed' check (status in ('proposed', 'voting', 'confirmed', 'rejected')),
   confirmed_day integer check (confirmed_day is null or confirmed_day between 1 and 7),
   confirmed_order integer check (confirmed_order is null or confirmed_order >= 0),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  constraint places_confirmed_order_unique
+    unique (trip_id, confirmed_day, confirmed_order) deferrable initially immediate
 );
 
 create table if not exists public.votes (
@@ -73,7 +95,7 @@ create table if not exists public.ai_recommendations (
   id uuid primary key default gen_random_uuid(),
   trip_id uuid not null references public.trips(id) on delete cascade,
   requested_by uuid not null references auth.users(id) on delete cascade,
-  requester_nickname text not null check (char_length(btrim(requester_nickname)) between 1 and 20),
+  requester_nickname text not null check (char_length(requester_nickname) between 1 and 20),
   source text not null check (source in ('gemini', 'fallback')),
   summary text not null,
   itinerary_json jsonb not null,
@@ -90,14 +112,15 @@ create index if not exists idx_votes_trip on public.votes(trip_id);
 create index if not exists idx_votes_place on public.votes(place_id);
 create index if not exists idx_ai_recommendations_trip_created on public.ai_recommendations(trip_id, created_at desc);
 
--- 2. RLS 무한 재귀 방지를 위한 SECURITY DEFINER 헬퍼 함수
+-- 2. RLS 무한 재귀 및 RPC Oracle 방지를 위한 private 스키마 헬퍼 함수
+-- 주의: FORCE ROW LEVEL SECURITY를 사용하지 않음으로써 SECURITY DEFINER가 RLS를 우회해 재귀를 방지함.
 
-create or replace function public.is_trip_member(p_trip_id uuid)
+create or replace function private.is_trip_member(p_trip_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, private
 as $$
   select exists (
     select 1
@@ -107,12 +130,12 @@ as $$
   );
 $$;
 
-create or replace function public.is_trip_host(p_trip_id uuid)
+create or replace function private.is_trip_host(p_trip_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, private
 as $$
   select exists (
     select 1
@@ -123,12 +146,12 @@ as $$
   );
 $$;
 
-create or replace function public.is_trip_readable(p_trip_id uuid)
+create or replace function private.is_trip_readable(p_trip_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, private
 as $$
   select exists (
     select 1
@@ -136,17 +159,17 @@ as $$
     where t.id = p_trip_id
       and (
         t.is_public_shared = true
-        or public.is_trip_member(p_trip_id)
+        or private.is_trip_member(p_trip_id)
       )
   );
 $$;
 
-create or replace function public.is_trip_planning(p_trip_id uuid)
+create or replace function private.is_trip_planning(p_trip_id uuid)
 returns boolean
 language sql
 stable
 security definer
-set search_path = public
+set search_path = public, private
 as $$
   select exists (
     select 1
@@ -156,22 +179,30 @@ as $$
   );
 $$;
 
--- 3. Auth 프로필 자동 동기화 및 무결성 트리거
+grant execute on function private.is_trip_member(uuid) to anon, authenticated;
+grant execute on function private.is_trip_host(uuid) to anon, authenticated;
+grant execute on function private.is_trip_readable(uuid) to anon, authenticated;
+grant execute on function private.is_trip_planning(uuid) to anon, authenticated;
+grant execute on function private.clean_text(text) to anon, authenticated;
+
+-- 3. Auth 프로필 동기화 및 DB 무결성 트리거
 
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, private
 as $$
 declare
   v_nick text;
 begin
-  v_nick := coalesce(
-    nullif(btrim(new.raw_user_meta_data ->> 'nickname'), ''),
-    nullif(split_part(coalesce(new.email, ''), '@', 1), ''),
-    '여행자'
-  );
+  v_nick := private.clean_text(new.raw_user_meta_data ->> 'nickname');
+  if char_length(v_nick) = 0 then
+    v_nick := private.clean_text(split_part(coalesce(new.email, ''), '@', 1));
+  end if;
+  if char_length(v_nick) = 0 then
+    v_nick := '여행자';
+  end if;
   v_nick := left(v_nick, 20);
 
   insert into public.profiles (id, nickname)
@@ -194,10 +225,10 @@ create or replace function public.enforce_trip_update_rules()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, private
 as $$
 begin
-  if auth.uid() is not null and not public.is_trip_host(old.id) then
+  if auth.uid() is not null and not private.is_trip_host(old.id) then
     raise exception '방장만 여행 방 설정을 변경할 수 있습니다.';
   end if;
 
@@ -220,23 +251,56 @@ create trigger trg_enforce_trip_update
   before update on public.trips
   for each row execute function public.enforce_trip_update_rules();
 
--- places INSERT 일차 검증
+-- places INSERT 무결성: FOR SHARE 잠금, 닉네임 서버 강제 덮어쓰기, 문자열 정제
 create or replace function public.enforce_place_insert_rules()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, private
 as $$
 declare
   v_days integer;
+  v_trip_status text;
+  v_member_nick text;
 begin
-  select (t.end_date - t.start_date + 1)
-    into v_days
+  select t.status, (t.end_date - t.start_date + 1)
+    into v_trip_status, v_days
   from public.trips t
-  where t.id = new.trip_id;
+  where t.id = new.trip_id
+  for share;
 
   if v_days is null then
     raise exception '존재하지 않는 여행 방입니다.';
+  end if;
+
+  if v_trip_status <> 'planning' then
+    raise exception '잠금(locked) 상태의 방에는 장소를 추가할 수 없습니다.';
+  end if;
+
+  if auth.uid() is not null then
+    select tm.nickname
+      into v_member_nick
+    from public.trip_members tm
+    where tm.trip_id = new.trip_id
+      and tm.user_id = auth.uid();
+
+    if v_member_nick is null then
+      raise exception '방 멤버만 장소를 제안할 수 있습니다.';
+    end if;
+    new.creator_nickname := v_member_nick;
+  else
+    new.creator_nickname := private.clean_text(new.creator_nickname);
+  end if;
+
+  new.name := private.clean_text(new.name);
+  new.memo := private.clean_text(new.memo);
+
+  if char_length(new.name) < 1 or char_length(new.name) > 50 then
+    raise exception '장소명은 1~50자여야 합니다.';
+  end if;
+
+  if char_length(new.memo) > 200 then
+    raise exception '메모는 최대 200자까지 입력할 수 있습니다.';
   end if;
 
   if new.preferred_day is not null and (new.preferred_day < 1 or new.preferred_day > v_days) then
@@ -256,12 +320,12 @@ create trigger trg_enforce_place_insert
   before insert on public.places
   for each row execute function public.enforce_place_insert_rules();
 
--- places UPDATE 상태 전이·잠금·권한 이중 차단
+-- places UPDATE 무결성: W-05(내용 수정 금지) 강제, 상태 전이·잠금·권한 검증
 create or replace function public.enforce_place_update_rules()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, private
 as $$
 declare
   v_trip_status text;
@@ -270,21 +334,28 @@ begin
   select t.status, (t.end_date - t.start_date + 1)
     into v_trip_status, v_days
   from public.trips t
-  where t.id = old.trip_id;
+  where t.id = old.trip_id
+  for share;
 
   if v_trip_status <> 'planning' then
     raise exception '방이 잠금(locked) 상태이므로 장소 상태를 변경할 수 없습니다.';
   end if;
 
-  if auth.uid() is not null and not public.is_trip_host(old.trip_id) then
+  if auth.uid() is not null and not private.is_trip_host(old.trip_id) then
     raise exception '방장만 장소 상태 및 일정을 변경할 수 있습니다.';
   end if;
 
   if new.id <> old.id
     or new.trip_id <> old.trip_id
     or new.created_by <> old.created_by
+    or new.creator_nickname <> old.creator_nickname
+    or new.name <> old.name
+    or new.category <> old.category
+    or new.memo <> old.memo
+    or new.estimated_cost <> old.estimated_cost
+    or new.preferred_day is distinct from old.preferred_day
     or new.created_at <> old.created_at then
-    raise exception '장소의 식별 및 작성자 정보는 변경할 수 없습니다.';
+    raise exception '제안된 장소의 기본 내용이나 작성자 정보는 수정할 수 없습니다.';
   end if;
 
   if new.status = old.status then
@@ -308,7 +379,13 @@ begin
       raise exception '확정 일차는 1~%일차 범위여야 합니다.', v_days;
     end if;
     if new.confirmed_order is null or new.confirmed_order < 0 then
-      new.confirmed_order := 0;
+      select coalesce(max(p.confirmed_order), -1) + 1
+        into new.confirmed_order
+      from public.places p
+      where p.trip_id = old.trip_id
+        and p.status = 'confirmed'
+        and p.confirmed_day = new.confirmed_day
+        and p.id <> old.id;
     end if;
   else
     new.confirmed_day := null;
@@ -324,20 +401,128 @@ create trigger trg_enforce_place_update
   before update on public.places
   for each row execute function public.enforce_place_update_rules();
 
--- 4. RPC 함수 (원자적 방 생성 및 초대 코드 참여)
+-- places DELETE 무결성: 동시성 FOR SHARE 락
+create or replace function public.enforce_place_delete_rules()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_trip_status text;
+  v_has_votes boolean;
+begin
+  select t.status into v_trip_status
+  from public.trips t
+  where t.id = old.trip_id
+  for share;
 
-create or replace function public.generate_safe_invite_code()
+  if v_trip_status <> 'planning' then
+    raise exception '잠금(locked) 상태의 방에서는 장소를 삭제할 수 없습니다.';
+  end if;
+
+  if auth.uid() is not null and not private.is_trip_host(old.trip_id) then
+    if old.created_by <> auth.uid() or old.status <> 'proposed' then
+      raise exception '본인이 제안한 제안 대기(proposed) 상태의 장소만 삭제할 수 있습니다.';
+    end if;
+    select exists(select 1 from public.votes v where v.place_id = old.id)
+      into v_has_votes;
+    if v_has_votes then
+      raise exception '이미 투표가 진행된 장소는 방장만 삭제할 수 있습니다.';
+    end if;
+  end if;
+
+  return old;
+end;
+$$;
+
+drop trigger if exists trg_enforce_place_delete on public.places;
+create trigger trg_enforce_place_delete
+  before delete on public.places
+  for each row execute function public.enforce_place_delete_rules();
+
+-- votes 쓰기 무결성: FOR SHARE 잠금 + UPDATE 컬럼 변조 차단
+create or replace function public.enforce_vote_write_rules()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_trip_id uuid;
+  v_place_id uuid;
+  v_trip_status text;
+  v_place_status text;
+  v_place_trip_id uuid;
+begin
+  if tg_op = 'DELETE' then
+    v_trip_id := old.trip_id;
+    v_place_id := old.place_id;
+  else
+    v_trip_id := new.trip_id;
+    v_place_id := new.place_id;
+  end if;
+
+  if tg_op = 'UPDATE' then
+    if new.id <> old.id
+      or new.trip_id <> old.trip_id
+      or new.place_id <> old.place_id
+      or new.user_id <> old.user_id
+      or new.created_at <> old.created_at then
+      raise exception '투표 대상 장소나 사용자 정보는 변경할 수 없습니다.';
+    end if;
+  end if;
+
+  select t.status into v_trip_status
+  from public.trips t
+  where t.id = v_trip_id
+  for share;
+
+  if v_trip_status is null or v_trip_status <> 'planning' then
+    raise exception '방이 잠금(locked) 상태이므로 투표할 수 없습니다.';
+  end if;
+
+  select p.status, p.trip_id into v_place_status, v_place_trip_id
+  from public.places p
+  where p.id = v_place_id
+  for share;
+
+  if v_place_status is null or v_place_trip_id <> v_trip_id then
+    raise exception '유효하지 않은 장소입니다.';
+  end if;
+
+  if v_place_status not in ('proposed', 'voting') then
+    raise exception '확정되거나 보류된 장소에는 투표할 수 없습니다.';
+  end if;
+
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_vote_write on public.votes;
+create trigger trg_enforce_vote_write
+  before insert or update or delete on public.votes
+  for each row execute function public.enforce_vote_write_rules();
+
+-- 4. 보안 RPC 함수 (원자적 생성, 참여, 상태전이, 순서변경, AI저장)
+
+create or replace function private.generate_safe_invite_code()
 returns text
 language plpgsql
+set search_path = public, extensions, private
 as $$
 declare
   v_chars constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  v_bytes bytea := gen_random_bytes(6);
   v_code text := '';
   v_i integer;
   v_idx integer;
 begin
-  for v_i in 1..6 loop
-    v_idx := 1 + floor(random() * length(v_chars))::integer;
+  for v_i in 0..5 loop
+    v_idx := 1 + (get_byte(v_bytes, v_i) % length(v_chars));
     v_code := v_code || substr(v_chars, v_idx, 1);
   end loop;
   return v_code;
@@ -354,12 +539,13 @@ create or replace function public.create_trip_with_host(
 returns table (trip_id uuid, invite_code text)
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions, private
 as $$
 declare
   v_uid uuid := auth.uid();
-  v_title text := btrim(coalesce(p_title, ''));
-  v_dest text := btrim(coalesce(p_destination, ''));
+  v_title text := private.clean_text(p_title);
+  v_dest text := private.clean_text(p_destination);
+  v_raw_nick text := private.clean_text(p_nickname);
   v_nick text;
   v_trip_id uuid;
   v_code text;
@@ -385,8 +571,12 @@ begin
     raise exception '여행 기간은 당일 포함 최대 7일까지만 지원합니다.';
   end if;
 
+  if char_length(v_raw_nick) > 20 then
+    raise exception '닉네임은 최대 20자까지 입력할 수 있습니다.';
+  end if;
+
   select coalesce(
-    nullif(btrim(p_nickname), ''),
+    nullif(v_raw_nick, ''),
     (select pr.nickname from public.profiles pr where pr.id = v_uid),
     '방장'
   ) into v_nick;
@@ -402,7 +592,7 @@ begin
 
   loop
     v_attempt := v_attempt + 1;
-    v_code := public.generate_safe_invite_code();
+    v_code := private.generate_safe_invite_code();
     begin
       insert into public.trip_invites (trip_id, invite_code)
       values (v_trip_id, v_code);
@@ -428,11 +618,12 @@ create or replace function public.join_trip_by_code(
 returns table (trip_id uuid, role text, already_member boolean)
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, private
 as $$
 declare
   v_uid uuid := auth.uid();
-  v_code text := upper(btrim(coalesce(p_invite_code, '')));
+  v_code text := upper(private.clean_text(p_invite_code));
+  v_raw_nick text := private.clean_text(p_nickname);
   v_trip_id uuid;
   v_trip_status text;
   v_existing_role text;
@@ -446,11 +637,16 @@ begin
     raise exception '초대 코드는 6자리 영문/숫자여야 합니다.';
   end if;
 
+  if char_length(v_raw_nick) > 20 then
+    raise exception '닉네임은 최대 20자까지 입력할 수 있습니다.';
+  end if;
+
   select ti.trip_id, t.status
     into v_trip_id, v_trip_status
   from public.trip_invites ti
   join public.trips t on t.id = ti.trip_id
-  where ti.invite_code = v_code;
+  where ti.invite_code = v_code
+  for share of t;
 
   if v_trip_id is null then
     raise exception '해당 초대 코드의 여행 방을 찾을 수 없습니다.';
@@ -472,7 +668,7 @@ begin
   end if;
 
   select coalesce(
-    nullif(btrim(p_nickname), ''),
+    nullif(v_raw_nick, ''),
     (select pr.nickname from public.profiles pr where pr.id = v_uid),
     '일행'
   ) into v_nick;
@@ -483,11 +679,342 @@ begin
   on conflict (id) do nothing;
 
   insert into public.trip_members (trip_id, user_id, role, nickname)
-  values (v_trip_id, v_uid, 'member', v_nick);
+  values (v_trip_id, v_uid, 'member', v_nick)
+  on conflict (trip_id, user_id) do nothing;
 
-  return query select v_trip_id, 'member'::text, false;
+  select tm.role
+    into v_existing_role
+  from public.trip_members tm
+  where tm.trip_id = v_trip_id
+    and tm.user_id = v_uid;
+
+  return query select v_trip_id, v_existing_role, false;
 end;
 $$;
+
+-- 방 설정 변경 RPC (잠금/공유 토글 시 무음 0행 실패 방지)
+create or replace function public.update_trip_settings(
+  p_trip_id uuid,
+  p_status text default null,
+  p_is_public_shared boolean default null
+)
+returns public.trips
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip public.trips;
+begin
+  if v_uid is null then
+    raise exception '로그인이 필요합니다.';
+  end if;
+
+  if not private.is_trip_host(p_trip_id) then
+    raise exception '방장만 여행 방 설정을 변경할 수 있습니다.';
+  end if;
+
+  select * into v_trip
+  from public.trips t
+  where t.id = p_trip_id
+  for update;
+
+  if v_trip.id is null then
+    raise exception '여행 방을 찾을 수 없습니다.';
+  end if;
+
+  update public.trips
+  set
+    status = coalesce(p_status, v_trip.status),
+    is_public_shared = coalesce(p_is_public_shared, v_trip.is_public_shared)
+  where id = p_trip_id
+  returning * into v_trip;
+
+  return v_trip;
+end;
+$$;
+
+-- 장소 상태 전이 원자적 RPC (행 잠금 + 확정 순번 자동 할당)
+create or replace function public.transition_place_status(
+  p_place_id uuid,
+  p_next_status text,
+  p_confirmed_day integer default null
+)
+returns public.places
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_place public.places;
+  v_next_order integer := null;
+  v_target_day integer := null;
+  v_days integer;
+begin
+  if v_uid is null then
+    raise exception '로그인이 필요합니다.';
+  end if;
+
+  select * into v_place
+  from public.places p
+  where p.id = p_place_id
+  for update;
+
+  if v_place.id is null then
+    raise exception '장소를 찾을 수 없습니다.';
+  end if;
+
+  if not private.is_trip_host(v_place.trip_id) then
+    raise exception '방장만 장소 상태를 변경할 수 있습니다.';
+  end if;
+
+  select (t.end_date - t.start_date + 1)
+    into v_days
+  from public.trips t
+  where t.id = v_place.trip_id
+  for share;
+
+  if p_next_status = 'confirmed' then
+    v_target_day := coalesce(p_confirmed_day, v_place.preferred_day, 1);
+    if v_target_day < 1 or v_target_day > v_days then
+      raise exception '확정 일차는 1~%일차 범위여야 합니다.', v_days;
+    end if;
+    perform 1 from public.places p
+      where p.trip_id = v_place.trip_id and p.status = 'confirmed' and p.confirmed_day = v_target_day
+      for update;
+
+    select coalesce(max(p.confirmed_order), -1) + 1
+      into v_next_order
+    from public.places p
+    where p.trip_id = v_place.trip_id
+      and p.status = 'confirmed'
+      and p.confirmed_day = v_target_day;
+  end if;
+
+  update public.places
+  set
+    status = p_next_status,
+    confirmed_day = v_target_day,
+    confirmed_order = v_next_order
+  where id = p_place_id
+  returning * into v_place;
+
+  return v_place;
+end;
+$$;
+
+-- 확정 일정 순서/일차 이동 원자적 RPC (동시성 충돌·순서 중복 원천 차단)
+create or replace function public.move_confirmed_place(
+  p_place_id uuid,
+  p_target_day integer default null,
+  p_direction text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_place public.places;
+  v_neighbor public.places;
+  v_days integer;
+  v_trip_status text;
+  v_new_order integer;
+begin
+  if v_uid is null then
+    raise exception '로그인이 필요합니다.';
+  end if;
+
+  set constraints public.places_confirmed_order_unique deferred;
+
+  select * into v_place
+  from public.places p
+  where p.id = p_place_id
+  for update;
+
+  if v_place.id is null or v_place.status <> 'confirmed' then
+    raise exception '확정된 장소만 일정을 조정할 수 있습니다.';
+  end if;
+
+  if not private.is_trip_host(v_place.trip_id) then
+    raise exception '방장만 확정 일정을 조정할 수 있습니다.';
+  end if;
+
+  select t.status, (t.end_date - t.start_date + 1)
+    into v_trip_status, v_days
+  from public.trips t
+  where t.id = v_place.trip_id
+  for share;
+
+  if v_trip_status <> 'planning' then
+    raise exception '방이 잠금(locked) 상태여서 일정을 이동할 수 없습니다.';
+  end if;
+
+  if p_target_day is not null and p_target_day <> v_place.confirmed_day then
+    if p_target_day < 1 or p_target_day > v_days then
+      raise exception '이동할 일차는 1~%일차 범위여야 합니다.', v_days;
+    end if;
+
+    perform 1 from public.places p
+      where p.trip_id = v_place.trip_id and p.status = 'confirmed'
+      for update;
+
+    select coalesce(max(p.confirmed_order), -1) + 1
+      into v_new_order
+    from public.places p
+    where p.trip_id = v_place.trip_id
+      and p.status = 'confirmed'
+      and p.confirmed_day = p_target_day;
+
+    update public.places
+    set confirmed_day = p_target_day,
+        confirmed_order = v_new_order
+    where id = v_place.id;
+
+  elsif p_direction in ('up', 'down') then
+    perform 1 from public.places p
+      where p.trip_id = v_place.trip_id and p.status = 'confirmed' and p.confirmed_day = v_place.confirmed_day
+      for update;
+
+    if p_direction = 'up' then
+      select * into v_neighbor
+      from public.places p
+      where p.trip_id = v_place.trip_id
+        and p.status = 'confirmed'
+        and p.confirmed_day = v_place.confirmed_day
+        and p.confirmed_order < v_place.confirmed_order
+      order by p.confirmed_order desc
+      limit 1;
+    else
+      select * into v_neighbor
+      from public.places p
+      where p.trip_id = v_place.trip_id
+        and p.status = 'confirmed'
+        and p.confirmed_day = v_place.confirmed_day
+        and p.confirmed_order > v_place.confirmed_order
+      order by p.confirmed_order asc
+      limit 1;
+    end if;
+
+    if v_neighbor.id is not null then
+      update public.places set confirmed_order = v_neighbor.confirmed_order where id = v_place.id;
+      update public.places set confirmed_order = v_place.confirmed_order where id = v_neighbor.id;
+    end if;
+  end if;
+end;
+$$;
+
+-- AI 추천 저장 RPC (직접 INSERT 우회 방지 + advisory lock 기반 10초 쿨다운 + 활성 후보 검증)
+create or replace function public.save_ai_recommendation(
+  p_trip_id uuid,
+  p_source text,
+  p_summary text,
+  p_itinerary_json jsonb,
+  p_conflict_tip text,
+  p_weather_tip text,
+  p_fallback_reason text default null
+)
+returns public.ai_recommendations
+language plpgsql
+security definer
+set search_path = public, private
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_trip_status text;
+  v_nick text;
+  v_active_count integer;
+  v_last_created timestamptz;
+  v_row public.ai_recommendations;
+begin
+  if v_uid is null then
+    raise exception '로그인이 필요합니다.';
+  end if;
+
+  if p_source not in ('gemini', 'fallback') then
+    raise exception '잘못된 추천 출처입니다.';
+  end if;
+
+  -- 동일 방에 대한 동시 AI 저장 레이스 직렬화
+  perform pg_advisory_xact_lock(hashtext(p_trip_id::text));
+
+  select t.status into v_trip_status
+  from public.trips t
+  where t.id = p_trip_id
+  for share;
+
+  if v_trip_status is null then
+    raise exception '여행 방을 찾을 수 없습니다.';
+  end if;
+
+  if v_trip_status <> 'planning' then
+    raise exception '방이 잠금(locked) 상태이므로 AI 추천을 새로 요청할 수 없습니다.';
+  end if;
+
+  select tm.nickname into v_nick
+  from public.trip_members tm
+  where tm.trip_id = p_trip_id
+    and tm.user_id = v_uid;
+
+  if v_nick is null then
+    raise exception '방 멤버만 AI 추천을 요청할 수 있습니다.';
+  end if;
+
+  select count(*) into v_active_count
+  from public.places p
+  where p.trip_id = p_trip_id
+    and p.status <> 'rejected';
+
+  if v_active_count < 1 then
+    raise exception '활성 장소 후보가 최소 1개 이상 필요합니다.';
+  end if;
+
+  select max(a.created_at) into v_last_created
+  from public.ai_recommendations a
+  where a.trip_id = p_trip_id;
+
+  if v_last_created is not null and (now() - v_last_created) < interval '10 seconds' then
+    raise exception 'AI 동선 추천은 10초 간격으로 요청할 수 있습니다.';
+  end if;
+
+  insert into public.ai_recommendations (
+    trip_id, requested_by, requester_nickname,
+    source, summary, itinerary_json, conflict_tip, weather_tip, fallback_reason
+  ) values (
+    p_trip_id, v_uid, v_nick,
+    p_source, left(btrim(coalesce(p_summary, '')), 1000),
+    coalesce(p_itinerary_json, '[]'::jsonb),
+    left(btrim(coalesce(p_conflict_tip, '')), 1000),
+    left(btrim(coalesce(p_weather_tip, '')), 1000),
+    left(btrim(coalesce(p_fallback_reason, '')), 500)
+  )
+  returning * into v_row;
+
+  return v_row;
+end;
+$$;
+
+-- RPC 실행 권한 최소화 (authenticated 전용)
+revoke all on function public.create_trip_with_host(text, text, date, date, text) from public, anon;
+grant execute on function public.create_trip_with_host(text, text, date, date, text) to authenticated;
+
+revoke all on function public.join_trip_by_code(text, text) from public, anon;
+grant execute on function public.join_trip_by_code(text, text) to authenticated;
+
+revoke all on function public.update_trip_settings(uuid, text, boolean) from public, anon;
+grant execute on function public.update_trip_settings(uuid, text, boolean) to authenticated;
+
+revoke all on function public.transition_place_status(uuid, text, integer) from public, anon;
+grant execute on function public.transition_place_status(uuid, text, integer) to authenticated;
+
+revoke all on function public.move_confirmed_place(uuid, integer, text) from public, anon;
+grant execute on function public.move_confirmed_place(uuid, integer, text) to authenticated;
+
+revoke all on function public.save_ai_recommendation(uuid, text, text, jsonb, text, text, text) from public, anon;
+grant execute on function public.save_ai_recommendation(uuid, text, text, jsonb, text, text, text) to authenticated;
 
 -- 5. Row Level Security (RLS) 정책
 
@@ -499,7 +1026,7 @@ alter table public.places enable row level security;
 alter table public.votes enable row level security;
 alter table public.ai_recommendations enable row level security;
 
--- profiles: 본인만 조회/수정
+-- profiles: 본인만 조회/생성 (사후 닉네임 변경은 비정규화 불일치 방지를 위해 차단)
 drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own" on public.profiles
   for select using (auth.uid() = id);
@@ -509,72 +1036,74 @@ create policy "profiles_insert_own" on public.profiles
   for insert with check (auth.uid() = id);
 
 drop policy if exists "profiles_update_own" on public.profiles;
-create policy "profiles_update_own" on public.profiles
-  for update using (auth.uid() = id) with check (auth.uid() = id);
 
--- trips: 멤버 또는 공개 공유 방만 조회, 방장만 설정(status/is_public_shared) 수정
+-- trips: 멤버 또는 공개 공유 방만 조회, 방장만 설정 수정
 drop policy if exists "trips_select_readable" on public.trips;
 create policy "trips_select_readable" on public.trips
-  for select using (public.is_trip_readable(id));
+  for select using (private.is_trip_readable(id));
 
 drop policy if exists "trips_update_host" on public.trips;
 create policy "trips_update_host" on public.trips
-  for update using (public.is_trip_host(id)) with check (public.is_trip_host(id));
+  for update using (private.is_trip_host(id)) with check (private.is_trip_host(id));
 
--- trip_invites: 방 멤버만 초대 코드 열람 가능 (비로그인·비멤버 열람 차단!)
+-- trip_invites: 방 멤버만 초대 코드 열람 가능 (비로그인·비멤버 열람 차단)
 drop policy if exists "trip_invites_select_member" on public.trip_invites;
 create policy "trip_invites_select_member" on public.trip_invites
-  for select using (public.is_trip_member(trip_id));
+  for select using (private.is_trip_member(trip_id));
 
--- trip_members: 열람 가능한 방의 멤버 목록 조회 (생성은 RPC로만)
+-- trip_members: 열람 가능한 방의 멤버 목록 조회
 drop policy if exists "trip_members_select_readable" on public.trip_members;
 create policy "trip_members_select_readable" on public.trip_members
-  for select using (public.is_trip_readable(trip_id));
+  for select using (private.is_trip_readable(trip_id));
 
--- places: 열람자 조회, 멤버 추가(planning일 때), 방장 상태수정, 방장 또는 본인(proposed) 삭제
+-- places: 열람자 조회, 멤버 추가, 방장 수정, 방장 또는 본인(무투표 proposed) 삭제
 drop policy if exists "places_select_readable" on public.places;
 create policy "places_select_readable" on public.places
-  for select using (public.is_trip_readable(trip_id));
+  for select using (private.is_trip_readable(trip_id));
 
 drop policy if exists "places_insert_member_planning" on public.places;
 create policy "places_insert_member_planning" on public.places
   for insert with check (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_member(trip_id)
+    and private.is_trip_planning(trip_id)
     and created_by = auth.uid()
   );
 
 drop policy if exists "places_update_host_planning" on public.places;
 create policy "places_update_host_planning" on public.places
   for update using (
-    public.is_trip_host(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_host(trip_id)
+    and private.is_trip_planning(trip_id)
   )
   with check (
-    public.is_trip_host(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_host(trip_id)
+    and private.is_trip_planning(trip_id)
   );
 
 drop policy if exists "places_delete_policy" on public.places;
 create policy "places_delete_policy" on public.places
   for delete using (
-    public.is_trip_planning(trip_id)
+    private.is_trip_planning(trip_id)
     and (
-      public.is_trip_host(trip_id)
-      or (created_by = auth.uid() and status = 'proposed')
+      private.is_trip_host(trip_id)
+      or (
+        created_by = auth.uid()
+        and status = 'proposed'
+        and not exists (select 1 from public.votes v where v.place_id = places.id)
+      )
     )
   );
 
 -- votes: 열람자 조회, 멤버 + planning + proposed/voting 상태 장소만 본인 표 생성/수정/삭제
 drop policy if exists "votes_select_readable" on public.votes;
 create policy "votes_select_readable" on public.votes
-  for select using (public.is_trip_readable(trip_id));
+  for select using (private.is_trip_readable(trip_id));
 
 drop policy if exists "votes_insert_member_planning" on public.votes;
 create policy "votes_insert_member_planning" on public.votes
   for insert with check (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_member(trip_id)
+    and private.is_trip_planning(trip_id)
     and user_id = auth.uid()
     and exists (
       select 1 from public.places p
@@ -587,8 +1116,8 @@ create policy "votes_insert_member_planning" on public.votes
 drop policy if exists "votes_update_own_planning" on public.votes;
 create policy "votes_update_own_planning" on public.votes
   for update using (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_member(trip_id)
+    and private.is_trip_planning(trip_id)
     and user_id = auth.uid()
     and exists (
       select 1 from public.places p
@@ -598,8 +1127,8 @@ create policy "votes_update_own_planning" on public.votes
     )
   )
   with check (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_member(trip_id)
+    and private.is_trip_planning(trip_id)
     and user_id = auth.uid()
     and exists (
       select 1 from public.places p
@@ -612,8 +1141,8 @@ create policy "votes_update_own_planning" on public.votes
 drop policy if exists "votes_delete_own_planning" on public.votes;
 create policy "votes_delete_own_planning" on public.votes
   for delete using (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
+    private.is_trip_member(trip_id)
+    and private.is_trip_planning(trip_id)
     and user_id = auth.uid()
     and exists (
       select 1 from public.places p
@@ -623,26 +1152,20 @@ create policy "votes_delete_own_planning" on public.votes
     )
   );
 
--- ai_recommendations: 열람자 조회, 멤버 + planning만 저장 가능
+-- ai_recommendations: 열람자 조회만 허용, 쓰기는 save_ai_recommendation RPC로만 수행
 drop policy if exists "ai_select_readable" on public.ai_recommendations;
 create policy "ai_select_readable" on public.ai_recommendations
-  for select using (public.is_trip_readable(trip_id));
+  for select using (private.is_trip_readable(trip_id));
 
 drop policy if exists "ai_insert_member_planning" on public.ai_recommendations;
-create policy "ai_insert_member_planning" on public.ai_recommendations
-  for insert with check (
-    public.is_trip_member(trip_id)
-    and public.is_trip_planning(trip_id)
-    and requested_by = auth.uid()
-  );
 
--- 6. Supabase Realtime 활성화 (trip_invites는 실시간 브로드캐스트에서 제외)
+-- 6. Supabase Realtime 활성화 (trip_invites 제외, 변경빈도 높은 3개 테이블만 FULL)
 
 alter table public.trips replica identity full;
-alter table public.trip_members replica identity full;
 alter table public.places replica identity full;
 alter table public.votes replica identity full;
-alter table public.ai_recommendations replica identity full;
+alter table public.trip_members replica identity default;
+alter table public.ai_recommendations replica identity default;
 
 do $$
 declare

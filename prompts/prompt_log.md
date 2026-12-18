@@ -35,3 +35,26 @@
 - 나의 판단: 수정 요청(부분 수용 + 일부 보류). 보안·권한 구멍(`invite_code` 분리, `is_public_shared` 토글, DB Trigger/RLS 강제, Open Redirect 차단), 합의도 배지 공식, `locked` 상태 전이 통일, `FR-10` 포맷 일치, 멤버 목록 UI 등 핵심 지적은 전부 수용해 `docs/01_requirements.md` v1.1에 반영함. 반면 동명이인 도시 선택 모달(`W-06`), 방 수정/멤버 강퇴(`W-07`), 장소 인라인 수정(`W-05`)은 2일 스코프 집중과 투표 무결성 유지를 위해 의도적으로 `Won't`로 보류함.
 - 관련 산출물: `docs/01_requirements.md` (v1.1), `FR-01`~`FR-10`, `W-05`~`W-07`
 
+---
+
+## P03 · 2026-12-18 · 설계 (분리 대화 리뷰 #2)
+- 도구 · 모델 · 대화 창: 안티그래비티 · 서브에이전트 분리 대화 (`UX·보안 설계 리뷰어`, conversationId: `19fc8cde-bd2a-466c-91b8-e89179a5d314`)
+- 프롬프트 원문:
+  ```text
+  [역할] 너는 Supabase PostgreSQL RLS·보안 및 UX 설계 리뷰어야.
+  [입력]
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\01_requirements.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\02_design.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\supabase\schema.sql
+  [작업]
+  1) 상태 전이 누락(새로고침, 잠금 중 동시 투표/삭제, 확정 순서 충돌, 빈 후보 AI 추천, 닉네임 특수문자/길이 초과 등)
+  2) SQL 스키마·Trigger·RPC·RLS의 보안 우회, 무한 재귀, 권한 상승, RPC `GRANT`/컬럼 변조 가능성(`votes` UPDATE 시 `place_id`/`trip_id`/`user_id` 변조, `is_public_shared=false`로 바꿀 때 기존 비로그인 Realtime 구독 처리 등)
+  3) Realtime 누락 이벤트나 `REPLICA IDENTITY FULL`/필터 이슈
+  를 표로 지적해 줘.
+  [제약] 파일을 수정하지 말고 검토 목록만 작성해. 한국어로 간결하고 정확하게 답변해.
+  ```
+- 결과 요약: `votes` UPDATE 시 `place_id/trip_id` 변조, `places` UPDATE 시 `W-05` 우회·`creator_nickname` 사칭, `ai_recommendations` 직접 REST 삽입 쿨다운 우회, `public` 헬퍼 RPC 노출 및 `GRANT` 누락, `confirmed_order` 0번 충돌 및 무음 0행 실패, `is_public_shared=false` 전환 시 열람자 Realtime 미차단, 재연결 갭 및 `trips` 필터 컬럼명(`id` vs `trip_id`) 함정을 지적함.
+- 나의 판단: 수정 요청(핵심 보안·동시성·Realtime 이슈 전면 수용, 일부 과설계 항목 보류). `private` 스키마 격리, `votes`/`places` 불변·`FOR SHARE` 트리거, `transition_place_status`·`move_confirmed_place`·`update_trip_settings`·`save_ai_recommendation` 원자적 RPC 도입, Broadcast 비공개 전환·재연결 스냅샷 재조회 설계를 `docs/02_design.md` v1.1과 `supabase/schema.sql` v1.1에 반영함. 반면 별도 투표 집계 테이블 분리 및 초대코드 시도 테이블은 가짜 계정 운영·32진 6자리(10억 조합) 조건상 과설계로 보류함.
+- 관련 산출물: `docs/02_design.md` (v1.1), `supabase/schema.sql` (v1.1), 리뷰 대상 커밋 `9acc91a`
+
+
