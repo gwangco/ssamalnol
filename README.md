@@ -2,8 +2,8 @@
 
 친구·지인과의 여행 계획에서 메신저에 장소 링크와 의견이 흩어져 싸움이 생기는 불편을, **역할 권한이 분리된 실시간 장소 제안·투표 보드와 날씨·AI 동선 추천**으로 해결하는 협업 웹 서비스입니다.
 
-- **배포 URL**: *(Vercel 배포 완료 후 업데이트 예정)*
-- **GitHub 저장소**: `https://github.com/gwangco/ssamalnol` *(공개 레포 연결 예정)*
+- **배포 URL**: https://ssamalnol.vercel.app
+- **GitHub 저장소**: https://github.com/gwangco/ssamalnol
 - **산출물 문서**: [`docs/`](./docs/) (`01_requirements.md`, `02_design.md`, `03_test_plan_and_results.md`)
 - **프롬프트 감독 기록**: [`prompts/prompt_log.md`](./prompts/prompt_log.md)
 - **DB 스키마 & RLS**: [`supabase/schema.sql`](./supabase/schema.sql)
