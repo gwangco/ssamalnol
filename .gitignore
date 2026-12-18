@@ -26,4 +26,5 @@ pnpm-debug.log*
 Thumbs.db
 .vercel
 .tsbuildinfo
+*.tsbuildinfo
 next-env.d.ts
