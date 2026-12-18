@@ -86,5 +86,29 @@
   - [보류(근거)] `save_ai_recommendation`을 `service_role` 키 전용으로 옮기는 제안은 평가자/사용자가 `.env.local`에 `service_role` 비밀키까지 추가 설정해야 해 재현 복잡도가 올라가므로 보류하고, 대신 SQL 단 JSONB 구조 검증·크기 제한·어드바이저리 락 쿨다운으로 데이터 무결성/DoS를 방어함.
 - 관련 산출물: `supabase/schema.sql`, `src/middleware.ts`, `src/lib/domain/validation.ts`, `src/lib/services/{weather,aiPlanner}.ts`, `src/app/api/ai-itinerary/route.ts`, `src/app/auth/page.tsx`, `src/app/page.tsx`, `src/app/trips/[id]/page.tsx`, `src/components/trip/*.tsx`, 리뷰 대상 커밋 `6483a4b`
 
+---
+
+## P05 · 2026-12-18 · 테스트 (실 외부 API 스모크 · 분리 대화 QA 리뷰 #4 · 결과서 작성)
+- 도구 · 모델 · 대화 창: 안티그래비티 · 서브에이전트 분리 대화 (`QA 테스트 리뷰어`, conversationId: `f62f7a49-9643-4a0e-9799-7445a066a995`)
+- 프롬프트 원문:
+  ```text
+  [역할] 너는 엄격한 QA 테스트 엔지니어야.
+  [입력]
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\01_requirements.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\02_design.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\lib\domain\{stateMachine,validation,votes,itineraryExport}.ts
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\lib\services\{weather,aiPlanner}.ts
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\tests\*.test.ts
+  [작업]
+  요구사항(FR-01~FR-10, NFR-01~NFR-05)과 설계 명세(`02_design.md`) 대비 `tests/`에 빠져 있는 핵심 경계 조건, 실패 경로, 상태 전이, Open-Meteo/Gemini 예외 처리 테스트 케이스와 요구→테스트 추적 누락을 표로 지적해 줘.
+  [제약] 파일을 수정하지 말고 검토 목록만 작성해. 한국어로 간결하고 정확하게 답변해.
+  ```
+- 결과 요약: ① `02_design.md §5.2`의 구 모델명(`2.5-flash`/`2.0-flash`)과 실 스모크 후 갱신된 `aiPlanner.ts`(`3.5-flash-lite` 우선) 간 불일치 지적, ② 404 모델 순차 폴백·중복 `place_id`/중복 `day`·Forecast 503·WMO 코드 전체 분기·허용 7종 상태전이·확정 순서 정렬·Open Redirect 우회 등 경계 테스트 누락 지적, ③ API Route(`/api/weather`, `/api/ai-itinerary`) 및 DB/Realtime E2E 계층 테스트 부재 지적.
+- 나의 판단: 수정 요청(단위·API Route 계약 테스트 전면 보강 + 문서 동기화, 실 DB/브라우저 E2E는 환경 분리 기록).
+  - [수용·보강] `docs/02_design.md §5.2` 모델 목록을 현행 코드와 동기화하고, 기존 6개 테스트 파일을 경계·실패 경로까지 확장했으며 `tests/apiRoutes.test.ts`를 신설해 총 7개 파일 34개 테스트 전부 PASS 및 `next build` 재통과를 확인함.
+  - [분리 기록] 실제 Supabase RLS/Realtime 2화면 동시 동기화 및 UI 반응형 E2E는 사용자 Supabase·Vercel 연결 후 즉시 수행할 `E2E-01`~`E2E-06` 실행 대기 체크리스트로 `docs/03_test_plan_and_results.md`에 분리 기록함.
+- 관련 산출물: `docs/02_design.md`, `src/lib/services/aiPlanner.ts`, `tests/*.test.ts` (7개 파일 34건 PASS), `docs/03_test_plan_and_results.md`
+
+
 
 

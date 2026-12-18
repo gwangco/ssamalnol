@@ -299,7 +299,7 @@ export async function generateAiItinerary(
     places: activePlaces,
   };
 
-  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  const models = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"];
   let lastFailureReason = "Gemini API 호출에 실패해 규칙 기반 추천으로 대체되었습니다.";
 
   for (const model of models) {

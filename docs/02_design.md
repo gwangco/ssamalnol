@@ -186,7 +186,7 @@ erDiagram
 
 ### 5.2 AI 동선 추천 API (`POST /api/ai-itinerary`)
 - 인증(`401`) → 멤버(`403`) → `planning` 상태(`403`) → 활성 후보 ≥ 1개(`400`) → 최근 요청 10초 쿨다운(`429`, UI에서는 DB 최신 `created_at` 기준으로 새로고침 후에도 쿨다운 유지).
-- 프롬프트 인젝션 방어(장소 JSON 분리) + `gemini-2.5-flash` (12초 타임아웃, `gemini-2.0-flash` 재시도) + 스키마/`place_id` 중복·존재 여부/`day(1..N)` 범위 검증.
+- 프롬프트 인젝션 방어(장소 JSON 분리) + `gemini-3.5-flash-lite` (12초 타임아웃, `404`/빈 응답 시 `gemini-flash-latest` → `gemini-3-flash-preview` 순차 재시도; 실 API 검증에서 `2.5-flash`/`2.0-flash` 종료 확인에 따라 현행 모델 반영) + 스키마/`place_id` 중복·존재 여부/`day(1..N)` 범위 검증.
 - 실패·타임아웃·파싱 오류·키 미설정 시 `buildFallbackItinerary()` 실행 후 `save_ai_recommendation` RPC로 DB 저장.
 
 ---
