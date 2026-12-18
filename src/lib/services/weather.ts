@@ -126,13 +126,13 @@ export async function fetchTripWeather(input: {
   const destination = cleanText(input.destination);
   const dayCount = getTripDayCount(input.startDate, input.endDate);
 
-  if (!destination || dayCount === null || dayCount < 1 || dayCount > 7) {
+  if (!destination || destination.length > 30 || dayCount === null || dayCount < 1 || dayCount > 7) {
     return {
       ok: false,
       destination,
       resolvedLocation: null,
       reason: "invalid_params",
-      message: "올바른 목적지와 여행 날짜(1~7일)가 필요합니다.",
+      message: "올바른 목적지(1~30자)와 여행 날짜(1~7일)가 필요합니다.",
       days: [],
     };
   }

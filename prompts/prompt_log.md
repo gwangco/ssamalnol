@@ -57,4 +57,34 @@
 - 나의 판단: 수정 요청(핵심 보안·동시성·Realtime 이슈 전면 수용, 일부 과설계 항목 보류). `private` 스키마 격리, `votes`/`places` 불변·`FOR SHARE` 트리거, `transition_place_status`·`move_confirmed_place`·`update_trip_settings`·`save_ai_recommendation` 원자적 RPC 도입, Broadcast 비공개 전환·재연결 스냅샷 재조회 설계를 `docs/02_design.md` v1.1과 `supabase/schema.sql` v1.1에 반영함. 반면 별도 투표 집계 테이블 분리 및 초대코드 시도 테이블은 가짜 계정 운영·32진 6자리(10억 조합) 조건상 과설계로 보류함.
 - 관련 산출물: `docs/02_design.md` (v1.1), `supabase/schema.sql` (v1.1), 리뷰 대상 커밋 `9acc91a`
 
+---
+
+## P04 · 2026-12-18 · 구현 (분리 대화 코드·보안 리뷰 #3)
+- 도구 · 모델 · 대화 창: 안티그래비티 · 서브에이전트 분리 대화 (`구현 코드·보안 리뷰어`, conversationId: `65665711-26a4-4a33-9d2e-c6f90afa3626`)
+- 프롬프트 원문:
+  ```text
+  [역할] 너는 TypeScript/Next.js 15/Supabase 보안 및 코드 품질 리뷰어야.
+  [입력]
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\01_requirements.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\docs\02_design.md
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\supabase\schema.sql
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\lib\domain\{stateMachine,validation,votes,itineraryExport}.ts
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\lib\services\{weather,aiPlanner}.ts
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\app\api\{weather,ai-itinerary}\route.ts
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\app\trips\[id]\page.tsx
+  - c:\Users\HomePc\Desktop\바이브코딩기말\ssamalnol\src\components\trip\*.tsx
+  [작업]
+  1) FR/설계 대비 누락된 동작이나 도메인-DB-UI 불일치
+  2) 시크릿 노출 위험, 인증·권한 우회, Open Redirect, XSS/프롬프트 인젝션 등 보안 허점
+  3) Realtime 구독 누수/중복 이벤트/상태 동기화 버그, TypeScript/React 19 버그, 에러 처리 누락
+  을 심각도와 파일·라인과 함께 표로 지적해 줘.
+  [제약] 파일을 수정하지 말고 검토 목록만 작성해. 한국어로 간결하고 정확하게 답변해.
+  ```
+- 결과 요약: ① `places` 삭제(`ON DELETE CASCADE`) 시 `trg_enforce_vote_write`가 부모 부재로 예외를 일으켜 방장 삭제까지 롤백되는 치명적 버그, ② `save_ai_recommendation` JSONB 배열 `[null]` 삽입에 따른 `AiPlannerPanel` UI 크래시, ③ 제어문자(`\t`/`\n`) 기반 Open Redirect 우회 및 `params.next` 배열 크래시, ④ `/api/ai-itinerary` DB 오류 무시·병렬 요청 쿨다운 경합·`maxDuration` 누락, ⑤ `TripBoardClient`의 `setAuth("")` 및 `INITIAL_SESSION`/`TOKEN_REFRESHED` 무한 재구독 루프, ⑥ Next.js 15 세션 갱신용 `middleware.ts` 누락, ⑦ DB 락 순서 역전(Deadlock 위험) 등 16건을 지적함.
+- 나의 판단: 수정 요청(대부분 즉시 수용, 1건 트레이드오프 유지).
+  - [수용·수정] `enforce_vote_write_rules` DELETE 분기에서 `ON DELETE CASCADE` 연쇄 삭제를 허용하도록 보완, `save_ai_recommendation`에 JSONB 배열/요소/크기 검증 추가 및 `AiPlannerPanel` 방어 파싱 적용, `sanitizeInternalNextPath` URL 파서 이중 검증, `src/middleware.ts` 신설, `/api/ai-itinerary` `inFlightTrips` 락·에러 핸들링·`maxDuration=25` 추가, `TripBoardClient` Realtime `INITIAL_SESSION`/`TOKEN_REFRESHED`/언마운트 정리, RPC 부모→자식 락 순서 통일, `handle_new_user` 절단 후 `btrim` 보완, `WeatherStrip` `AbortController`, `ConfirmedItinerary` `onUnconfirm` 잠금 등을 모두 반영함.
+  - [보류(근거)] `save_ai_recommendation`을 `service_role` 키 전용으로 옮기는 제안은 평가자/사용자가 `.env.local`에 `service_role` 비밀키까지 추가 설정해야 해 재현 복잡도가 올라가므로 보류하고, 대신 SQL 단 JSONB 구조 검증·크기 제한·어드바이저리 락 쿨다운으로 데이터 무결성/DoS를 방어함.
+- 관련 산출물: `supabase/schema.sql`, `src/middleware.ts`, `src/lib/domain/validation.ts`, `src/lib/services/{weather,aiPlanner}.ts`, `src/app/api/ai-itinerary/route.ts`, `src/app/auth/page.tsx`, `src/app/page.tsx`, `src/app/trips/[id]/page.tsx`, `src/components/trip/*.tsx`, 리뷰 대상 커밋 `6483a4b`
+
+
 

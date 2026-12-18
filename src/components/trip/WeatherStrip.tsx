@@ -26,36 +26,63 @@ function WeatherIcon({ label }: { label: string }) {
 export function WeatherStrip({ destination, startDate, endDate }: WeatherStripProps) {
   const [weather, setWeather] = useState<WeatherResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [cooldownHint, setCooldownHint] = useState(false);
   const lastRetryAtRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const loadWeather = useCallback(async (isManualRetry = false) => {
     if (isManualRetry) {
       const now = Date.now();
       if (now - lastRetryAtRef.current < 3000) {
+        setCooldownHint(true);
         return;
       }
       lastRetryAtRef.current = now;
+      setCooldownHint(false);
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setLoading(true);
     try {
       const params = new URLSearchParams({ destination, startDate, endDate });
       const res = await fetch(`/api/weather?${params.toString()}`, {
         cache: "no-store",
+        signal: controller.signal,
       });
       const data = (await res.json()) as WeatherResponse;
-      setWeather(data);
-    } catch {
-      setWeather({
-        ok: false,
-        destination,
-        resolvedLocation: null,
-        reason: "upstream_error",
-        message: "날씨 정보를 불러오는 중 네트워크 오류가 발생했습니다.",
-        days: [],
-      });
+      if (mountedRef.current && !controller.signal.aborted) {
+        setWeather(data);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return;
+      }
+      if (mountedRef.current) {
+        setWeather({
+          ok: false,
+          destination,
+          resolvedLocation: null,
+          reason: "upstream_error",
+          message: "날씨 정보를 불러오는 중 네트워크 오류가 발생했습니다.",
+          days: [],
+        });
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [destination, startDate, endDate]);
 
@@ -75,7 +102,10 @@ export function WeatherStrip({ destination, startDate, endDate }: WeatherStripPr
               </span>
             )}
           </h2>
-          <p className="text-xs text-stone-500">Open-Meteo 실시간 예보 (오늘~16일 이내 제공)</p>
+          <p className="text-xs text-stone-500">
+            Open-Meteo 실시간 예보 (오늘~16일 이내 제공)
+            {cooldownHint && <span className="ml-2 text-amber-700">· 잠시 후(3초) 다시 시도해 주세요.</span>}
+          </p>
         </div>
         <button
           type="button"
@@ -102,8 +132,9 @@ export function WeatherStrip({ destination, startDate, endDate }: WeatherStripPr
           </div>
           <button
             type="button"
+            disabled={loading}
             onClick={() => void loadWeather(true)}
-            className="shrink-0 rounded-lg bg-amber-100 px-3 py-1 font-semibold text-amber-900 hover:bg-amber-200"
+            className="shrink-0 rounded-lg bg-amber-100 px-3 py-1 font-semibold text-amber-900 hover:bg-amber-200 disabled:opacity-50"
           >
             다시 시도
           </button>

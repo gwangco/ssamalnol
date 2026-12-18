@@ -203,7 +203,10 @@ begin
   if char_length(v_nick) = 0 then
     v_nick := '여행자';
   end if;
-  v_nick := left(v_nick, 20);
+  v_nick := private.clean_text(left(v_nick, 20));
+  if char_length(v_nick) = 0 then
+    v_nick := '여행자';
+  end if;
 
   insert into public.profiles (id, nickname)
   values (new.id, v_nick)
@@ -458,10 +461,31 @@ begin
   if tg_op = 'DELETE' then
     v_trip_id := old.trip_id;
     v_place_id := old.place_id;
-  else
-    v_trip_id := new.trip_id;
-    v_place_id := new.place_id;
+
+    select t.status into v_trip_status
+    from public.trips t
+    where t.id = v_trip_id
+    for share;
+
+    if v_trip_status is null or v_trip_status <> 'planning' then
+      raise exception '방이 잠금(locked) 상태이므로 투표를 취소할 수 없습니다.';
+    end if;
+
+    -- places 삭제(ON DELETE CASCADE) 연쇄 실행 시 부모 행이 이미 제거되어 NULL일 수 있으므로 허용
+    select p.status, p.trip_id into v_place_status, v_place_trip_id
+    from public.places p
+    where p.id = v_place_id
+    for share;
+
+    if v_place_status is not null and v_place_status not in ('proposed', 'voting') then
+      raise exception '확정되거나 보류된 장소의 투표는 변경할 수 없습니다.';
+    end if;
+
+    return old;
   end if;
+
+  v_trip_id := new.trip_id;
+  v_place_id := new.place_id;
 
   if tg_op = 'UPDATE' then
     if new.id <> old.id
@@ -495,9 +519,6 @@ begin
     raise exception '확정되거나 보류된 장소에는 투표할 수 없습니다.';
   end if;
 
-  if tg_op = 'DELETE' then
-    return old;
-  end if;
   return new;
 end;
 $$;
@@ -576,11 +597,11 @@ begin
   end if;
 
   select coalesce(
-    nullif(v_raw_nick, ''),
     (select pr.nickname from public.profiles pr where pr.id = v_uid),
+    nullif(v_raw_nick, ''),
     '방장'
   ) into v_nick;
-  v_nick := left(v_nick, 20);
+  v_nick := coalesce(nullif(private.clean_text(left(v_nick, 20)), ''), '방장');
 
   insert into public.profiles (id, nickname)
   values (v_uid, v_nick)
@@ -668,11 +689,11 @@ begin
   end if;
 
   select coalesce(
-    nullif(v_raw_nick, ''),
     (select pr.nickname from public.profiles pr where pr.id = v_uid),
+    nullif(v_raw_nick, ''),
     '일행'
   ) into v_nick;
-  v_nick := left(v_nick, 20);
+  v_nick := coalesce(nullif(private.clean_text(left(v_nick, 20)), ''), '일행');
 
   insert into public.profiles (id, nickname)
   values (v_uid, v_nick)
@@ -751,30 +772,41 @@ declare
   v_place public.places;
   v_next_order integer := null;
   v_target_day integer := null;
+  v_trip_id uuid;
   v_days integer;
+  v_trip_status text;
 begin
   if v_uid is null then
     raise exception '로그인이 필요합니다.';
+  end if;
+
+  -- 교착 상태 방지를 위해 항상 부모(trips) -> 자식(places) 순서로 잠금 획득
+  select p.trip_id into v_trip_id
+  from public.places p
+  where p.id = p_place_id;
+
+  if v_trip_id is null then
+    raise exception '장소를 찾을 수 없습니다.';
+  end if;
+
+  select t.status, (t.end_date - t.start_date + 1)
+    into v_trip_status, v_days
+  from public.trips t
+  where t.id = v_trip_id
+  for share;
+
+  if v_trip_status <> 'planning' then
+    raise exception '방이 잠금(locked) 상태이므로 장소 상태를 변경할 수 없습니다.';
+  end if;
+
+  if not private.is_trip_host(v_trip_id) then
+    raise exception '방장만 장소 상태를 변경할 수 있습니다.';
   end if;
 
   select * into v_place
   from public.places p
   where p.id = p_place_id
   for update;
-
-  if v_place.id is null then
-    raise exception '장소를 찾을 수 없습니다.';
-  end if;
-
-  if not private.is_trip_host(v_place.trip_id) then
-    raise exception '방장만 장소 상태를 변경할 수 있습니다.';
-  end if;
-
-  select (t.end_date - t.start_date + 1)
-    into v_days
-  from public.trips t
-  where t.id = v_place.trip_id
-  for share;
 
   if p_next_status = 'confirmed' then
     v_target_day := coalesce(p_confirmed_day, v_place.preferred_day, 1);
@@ -820,6 +852,7 @@ declare
   v_uid uuid := auth.uid();
   v_place public.places;
   v_neighbor public.places;
+  v_trip_id uuid;
   v_days integer;
   v_trip_status text;
   v_new_order integer;
@@ -830,6 +863,29 @@ begin
 
   set constraints public.places_confirmed_order_unique deferred;
 
+  -- 교착 상태 방지를 위해 항상 trips(FOR SHARE) -> places(FOR UPDATE) 순서로 잠금 획득
+  select p.trip_id into v_trip_id
+  from public.places p
+  where p.id = p_place_id;
+
+  if v_trip_id is null then
+    raise exception '장소를 찾을 수 없습니다.';
+  end if;
+
+  select t.status, (t.end_date - t.start_date + 1)
+    into v_trip_status, v_days
+  from public.trips t
+  where t.id = v_trip_id
+  for share;
+
+  if v_trip_status <> 'planning' then
+    raise exception '방이 잠금(locked) 상태여서 일정을 이동할 수 없습니다.';
+  end if;
+
+  if not private.is_trip_host(v_trip_id) then
+    raise exception '방장만 확정 일정을 조정할 수 있습니다.';
+  end if;
+
   select * into v_place
   from public.places p
   where p.id = p_place_id
@@ -837,20 +893,6 @@ begin
 
   if v_place.id is null or v_place.status <> 'confirmed' then
     raise exception '확정된 장소만 일정을 조정할 수 있습니다.';
-  end if;
-
-  if not private.is_trip_host(v_place.trip_id) then
-    raise exception '방장만 확정 일정을 조정할 수 있습니다.';
-  end if;
-
-  select t.status, (t.end_date - t.start_date + 1)
-    into v_trip_status, v_days
-  from public.trips t
-  where t.id = v_place.trip_id
-  for share;
-
-  if v_trip_status <> 'planning' then
-    raise exception '방이 잠금(locked) 상태여서 일정을 이동할 수 없습니다.';
   end if;
 
   if p_target_day is not null and p_target_day <> v_place.confirmed_day then
@@ -980,16 +1022,35 @@ begin
     raise exception 'AI 동선 추천은 10초 간격으로 요청할 수 있습니다.';
   end if;
 
+  if p_itinerary_json is null
+    or jsonb_typeof(p_itinerary_json) <> 'array'
+    or jsonb_array_length(p_itinerary_json) = 0
+    or jsonb_array_length(p_itinerary_json) > 7
+    or pg_column_size(p_itinerary_json) > 32768 then
+    raise exception 'AI 일정 JSON 형식이 올바르지 않습니다.';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_itinerary_json) as d
+    where jsonb_typeof(d) <> 'object'
+      or jsonb_typeof(d -> 'day') <> 'number'
+      or jsonb_typeof(d -> 'theme') <> 'string'
+      or jsonb_typeof(d -> 'stops') <> 'array'
+  ) then
+    raise exception 'AI 일정 요소 구조가 올바르지 않습니다.';
+  end if;
+
   insert into public.ai_recommendations (
     trip_id, requested_by, requester_nickname,
     source, summary, itinerary_json, conflict_tip, weather_tip, fallback_reason
   ) values (
     p_trip_id, v_uid, v_nick,
-    p_source, left(btrim(coalesce(p_summary, '')), 1000),
-    coalesce(p_itinerary_json, '[]'::jsonb),
-    left(btrim(coalesce(p_conflict_tip, '')), 1000),
-    left(btrim(coalesce(p_weather_tip, '')), 1000),
-    left(btrim(coalesce(p_fallback_reason, '')), 500)
+    p_source, left(private.clean_text(p_summary), 1000),
+    p_itinerary_json,
+    left(private.clean_text(p_conflict_tip), 1000),
+    left(private.clean_text(p_weather_tip), 1000),
+    nullif(left(private.clean_text(p_fallback_reason), 500), '')
   )
   returning * into v_row;
 

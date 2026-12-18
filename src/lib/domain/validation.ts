@@ -32,15 +32,28 @@ export function isUuid(value: string): boolean {
 }
 
 /**
- * Open Redirect 차단을 위해 동일 오리진 내부 경로(/ 시작, // 및 /\ 차단)만 허용한다.
+ * Open Redirect 차단을 위해 동일 오리진 내부 경로(/ 시작, 제어문자·//·/\ 차단)만 허용한다.
  */
 export function sanitizeInternalNextPath(nextPath: string | null | undefined): string {
   if (!nextPath) return "/";
-  const trimmed = nextPath.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+  const cleaned = cleanText(nextPath);
+  if (
+    !cleaned.startsWith("/") ||
+    cleaned.startsWith("//") ||
+    cleaned.startsWith("/\\") ||
+    /[\x00-\x1F\x7F\\]/.test(nextPath)
+  ) {
     return "/";
   }
-  return trimmed;
+  try {
+    const parsed = new URL(cleaned, "http://localhost");
+    if (parsed.origin !== "http://localhost") {
+      return "/";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 /**

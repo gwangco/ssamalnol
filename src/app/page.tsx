@@ -1,5 +1,6 @@
 import { HomeDashboard, type DashboardTripItem } from "@/components/HomeDashboard";
 import { Navbar } from "@/components/Navbar";
+import { cleanText } from "@/lib/domain/validation";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { MemberRole, TripStatus } from "@/types/database";
@@ -30,9 +31,10 @@ export default async function HomePage() {
 
         userNickname =
           profile?.nickname ??
-          (typeof user.user_metadata?.nickname === "string" ? user.user_metadata.nickname : null) ??
-          user.email?.split("@")[0] ??
-          "여행자";
+          (typeof user.user_metadata?.nickname === "string"
+            ? cleanText(user.user_metadata.nickname).slice(0, 20) || null
+            : null) ??
+          (cleanText(user.email?.split("@")[0]).slice(0, 20) || "여행자");
 
         const { data: memberRows } = await supabase
           .from("trip_members")

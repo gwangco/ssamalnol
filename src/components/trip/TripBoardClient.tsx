@@ -12,7 +12,7 @@ import { PlaceCard } from "@/components/trip/PlaceCard";
 import { TripHeader, type RealtimeConnectionStatus } from "@/components/trip/TripHeader";
 import { WeatherStrip } from "@/components/trip/WeatherStrip";
 import { canDeletePlace, canTransitionPlaceStatus, canVoteOnPlace } from "@/lib/domain/stateMachine";
-import { getTripDayCount } from "@/lib/domain/validation";
+import { cleanText, getTripDayCount } from "@/lib/domain/validation";
 import { aggregatePlaceVotes, sortPlacesByPriority } from "@/lib/domain/votes";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import type {
@@ -76,6 +76,15 @@ export function TripBoardClient({
   const channelRef = useRef<RealtimeChannel | null>(null);
   const currentUserIdRef = useRef<string | null>(initialUserId);
   const membersRef = useRef<TripMember[]>(initialMembers);
+  const isPublicSharedRef = useRef<boolean>(initialTrip.is_public_shared);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     currentUserIdRef.current = currentUserId;
@@ -84,6 +93,10 @@ export function TripBoardClient({
   useEffect(() => {
     membersRef.current = members;
   }, [members]);
+
+  useEffect(() => {
+    isPublicSharedRef.current = trip.is_public_shared;
+  }, [trip.is_public_shared]);
 
   const myMember = useMemo(
     () => (currentUserId ? members.find((m) => m.user_id === currentUserId) ?? null : null),
@@ -95,13 +108,15 @@ export function TripBoardClient({
 
   const refreshBoardSnapshot = useCallback(async () => {
     const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
+    if (!supabase || !mountedRef.current) return;
 
     const { data: freshTrip, error: tripErr } = await supabase
       .from("trips")
       .select("id, title, destination, start_date, end_date, status, is_public_shared, created_by, created_at")
       .eq("id", trip.id)
       .maybeSingle<Trip>();
+
+    if (!mountedRef.current) return;
 
     if (tripErr || !freshTrip) {
       setAccessRevoked(true);
@@ -120,6 +135,8 @@ export function TripBoardClient({
         .limit(10),
     ]);
 
+    if (!mountedRef.current) return;
+
     const nextMembers = (mData ?? []) as TripMember[];
     setTrip(freshTrip);
     setMembers(nextMembers);
@@ -135,6 +152,7 @@ export function TripBoardClient({
         .select("invite_code")
         .eq("trip_id", trip.id)
         .maybeSingle<{ invite_code: string }>();
+      if (!mountedRef.current) return;
       setInviteCode(inv?.invite_code ?? null);
     } else {
       setInviteCode(null);
@@ -144,7 +162,7 @@ export function TripBoardClient({
     }
   }, [trip.id]);
 
-  // Auth 상태 변화(로그인·로그아웃·토큰 갱신) 동기화
+  // Auth 상태 변화(로그인·로그아웃·토큰 갱신) 동기화 (Ref 사용으로 재등록 방지)
   useEffect(() => {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
@@ -152,34 +170,49 @@ export function TripBoardClient({
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, session) => {
-      await supabase.realtime.setAuth(session?.access_token ?? "");
-      const nextUid = session?.user?.id ?? null;
-      setCurrentUserId(nextUid);
+      if (!mountedRef.current) return;
 
-      if (event === "SIGNED_OUT" || !nextUid) {
-        setInviteCode(null);
-        setUserNickname(null);
-        if (!trip.is_public_shared) {
-          setAccessRevoked(true);
-        }
-        setChannelVersion((v) => v + 1);
+      if (session?.access_token) {
+        await supabase.realtime.setAuth(session.access_token);
+      }
+
+      if (event === "INITIAL_SESSION") {
         return;
       }
 
-      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+      const prevUid = currentUserIdRef.current;
+      const nextUid = session?.user?.id ?? null;
+
+      if (event === "SIGNED_OUT" || !nextUid) {
+        setCurrentUserId(null);
+        setInviteCode(null);
+        setUserNickname(null);
+        if (!isPublicSharedRef.current) {
+          setAccessRevoked(true);
+        }
+        if (prevUid !== null) {
+          setChannelVersion((v) => v + 1);
+        }
+        return;
+      }
+
+      if (event === "SIGNED_IN") {
+        setCurrentUserId(nextUid);
         const metaNick =
           typeof session?.user?.user_metadata?.nickname === "string"
-            ? session.user.user_metadata.nickname
+            ? cleanText(session.user.user_metadata.nickname).slice(0, 20) || null
             : null;
         if (metaNick) setUserNickname(metaNick);
-        setChannelVersion((v) => v + 1);
+        if (nextUid !== prevUid) {
+          setChannelVersion((v) => v + 1);
+        }
       }
     });
 
     return () => {
       subscription.unsubscribe();
     };
-  }, [trip.is_public_shared]);
+  }, []);
 
   // Supabase Realtime 단일 채널 구독 + 재연결/갭 복구
   useEffect(() => {
@@ -187,6 +220,7 @@ export function TripBoardClient({
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
 
+    let cleaningUp = false;
     setRealtimeStatus("connecting");
 
     const channel = supabase
@@ -213,6 +247,9 @@ export function TripBoardClient({
           if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
             const m = payload.new as TripMember;
             setMembers((prev) => upsertById(prev, m));
+            if (payload.eventType === "INSERT" && m.user_id === currentUserIdRef.current) {
+              void refreshBoardSnapshot();
+            }
           } else if (payload.eventType === "DELETE" && payload.old?.id) {
             setMembers((prev) => prev.filter((m) => m.id !== payload.old.id));
           }
@@ -263,6 +300,7 @@ export function TripBoardClient({
         }
       })
       .subscribe((status) => {
+        if (cleaningUp || !mountedRef.current) return;
         if (status === "SUBSCRIBED") {
           setRealtimeStatus("connected");
           void refreshBoardSnapshot();
@@ -274,6 +312,7 @@ export function TripBoardClient({
     channelRef.current = channel;
 
     return () => {
+      cleaningUp = true;
       channelRef.current = null;
       void supabase.removeChannel(channel);
     };
@@ -562,17 +601,19 @@ export function TripBoardClient({
               방장이 외부 링크 공유를 비활성화했거나 열람 권한이 만료되었습니다. 방 멤버라면 로그인 후 다시 접속해 주세요.
             </p>
             <div className="mt-6 flex justify-center gap-3">
-              <Link
-                href={`/auth?next=/trips/${trip.id}`}
-                className="rounded-xl bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700"
-              >
-                로그인하기
-              </Link>
+              {!currentUserId && (
+                <Link
+                  href={`/auth?next=/trips/${trip.id}`}
+                  className="rounded-xl bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-700"
+                >
+                  로그인하기
+                </Link>
+              )}
               <Link
                 href="/"
                 className="rounded-xl border border-stone-200 px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-50"
               >
-                홈으로 이동
+                {currentUserId ? "홈에서 초대코드 입력" : "홈으로 이동"}
               </Link>
             </div>
           </div>

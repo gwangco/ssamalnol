@@ -6,12 +6,13 @@ import { isSupabaseConfigured } from "@/lib/supabase/env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 interface AuthPageProps {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string | string[] }>;
 }
 
 export default async function AuthPage({ searchParams }: AuthPageProps) {
   const params = await searchParams;
-  const safeNext = sanitizeInternalNextPath(params.next);
+  const rawNext = Array.isArray(params.next) ? params.next[0] : params.next;
+  const safeNext = sanitizeInternalNextPath(rawNext);
   const supabaseReady = isSupabaseConfigured();
 
   if (supabaseReady) {

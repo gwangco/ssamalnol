@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { Lock } from "lucide-react";
 import { Navbar } from "@/components/Navbar";
 import { TripBoardClient } from "@/components/trip/TripBoardClient";
-import { isUuid } from "@/lib/domain/validation";
+import { isUuid, cleanText } from "@/lib/domain/validation";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { AiRecommendation, Place, Trip, TripMember, Vote } from "@/types/database";
@@ -52,16 +52,30 @@ export default async function TripPage({ params }: TripPageProps) {
 
     userNickname =
       profile?.nickname ??
-      (typeof user.user_metadata?.nickname === "string" ? user.user_metadata.nickname : null) ??
-      user.email?.split("@")[0] ??
-      "여행자";
+      (typeof user.user_metadata?.nickname === "string"
+        ? cleanText(user.user_metadata.nickname).slice(0, 20) || null
+        : null) ??
+      (cleanText(user.email?.split("@")[0]).slice(0, 20) || "여행자");
   }
 
-  const { data: trip } = await supabase
+  const { data: trip, error: tripError } = await supabase
     .from("trips")
     .select("id, title, destination, start_date, end_date, status, is_public_shared, created_by, created_at")
     .eq("id", id)
     .maybeSingle<Trip>();
+
+  if (tripError) {
+    return (
+      <div className="min-h-screen bg-[#fcfaf6]">
+        <Navbar nickname={userNickname} isAuthenticated={Boolean(user)} />
+        <main className="mx-auto max-w-lg px-4 py-16 text-center">
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-900">
+            여행 방 정보를 불러오는 중 오류가 발생했습니다. 잠시 후 새로고침해 주세요.
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   if (!trip) {
     return (

@@ -1,10 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Calendar,
   Check,
-  Copy,
   Globe,
   KeyRound,
   Lock,
@@ -15,7 +14,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { canToggleTripLock, canToggleTripLock as canToggleShare } from "@/lib/domain/stateMachine";
+import { canToggleTripLock } from "@/lib/domain/stateMachine";
 import type { ActorRole, Trip, TripMember } from "@/types/database";
 
 export type RealtimeConnectionStatus = "connecting" | "connected" | "disconnected";
@@ -44,7 +43,14 @@ export function TripHeader({
   settingsPending,
 }: TripHeaderProps) {
   const [copiedType, setCopiedType] = useState<"invite" | "share" | null>(null);
-  const isHost = canToggleTripLock({ actorRole }).allowed && canToggleShare({ actorRole }).allowed;
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHost = canToggleTripLock({ actorRole }).allowed;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   async function handleCopy(type: "invite" | "share") {
     try {
@@ -55,7 +61,8 @@ export function TripHeader({
       if (!value) return;
       await navigator.clipboard.writeText(value);
       setCopiedType(type);
-      setTimeout(() => setCopiedType(null), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedType(null), 1800);
     } catch {
       // 클립보드 권한 거부 시 조용히 무시
     }
@@ -209,7 +216,6 @@ export function TripHeader({
       {/* 참여 멤버 목록 (이메일 비공개, 닉네임·역할만 표시) */}
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-stone-100 pt-3">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-stone-500">
-          <Copy className="hidden" />
           함께하는 멤버:
         </span>
         {members.map((m) => (

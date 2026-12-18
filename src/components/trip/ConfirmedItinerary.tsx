@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, CalendarCheck, Check, Copy, RotateCcw } from "lucide-react";
 import { formatConfirmedItineraryText } from "@/lib/domain/itineraryExport";
 import { canReorderConfirmedPlace } from "@/lib/domain/stateMachine";
@@ -29,7 +29,15 @@ export function ConfirmedItinerary({
   onUnconfirm,
 }: ConfirmedItineraryProps) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const confirmedPlaces = places
     .filter((p) => p.status === "confirmed" && p.confirmed_day !== null)
@@ -52,19 +60,22 @@ export function ConfirmedItinerary({
 
   async function handleCopyText() {
     if (!exportText) return;
+    setCopyError(false);
     try {
       await navigator.clipboard.writeText(exportText);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch {
-      // 클립보드 권한 거부 시 무시
+      setCopyError(true);
     }
   }
 
-  async function runMove(placeId: string, options: { targetDay?: number; direction?: "up" | "down" }) {
+  async function runBusy(placeId: string, fn: () => Promise<void>) {
+    if (busyId === placeId) return;
     setBusyId(placeId);
     try {
-      await onMovePlace(placeId, options);
+      await fn();
     } finally {
       setBusyId(null);
     }
@@ -95,7 +106,7 @@ export function ConfirmedItinerary({
           ) : (
             <>
               <Copy className="h-3.5 w-3.5" />
-              <span>일정 텍스트 복사</span>
+              <span>{copyError ? "복사 실패(권한 확인)" : "일정 텍스트 복사"}</span>
             </>
           )}
         </button>
@@ -145,7 +156,7 @@ export function ConfirmedItinerary({
                             <p className="pl-7 text-[11px] text-stone-500">
                               {item.estimated_cost > 0
                                 ? `예상 ${item.estimated_cost.toLocaleString("ko-KR")}원`
-                                : "비용 미정"}
+                                : "미정/무료"}
                               {item.memo ? ` · ${item.memo}` : ""}
                             </p>
                           </div>
@@ -156,7 +167,9 @@ export function ConfirmedItinerary({
                                 value={item.confirmed_day ?? day}
                                 disabled={busyId === item.id}
                                 onChange={(e) =>
-                                  void runMove(item.id, { targetDay: Number(e.target.value) })
+                                  void runBusy(item.id, () =>
+                                    onMovePlace(item.id, { targetDay: Number(e.target.value) })
+                                  )
                                 }
                                 aria-label={`${item.name} 일차 변경`}
                                 className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-700"
@@ -170,7 +183,11 @@ export function ConfirmedItinerary({
                               <button
                                 type="button"
                                 disabled={idx === 0 || busyId === item.id}
-                                onClick={() => void runMove(item.id, { direction: "up" })}
+                                onClick={() =>
+                                  void runBusy(item.id, () =>
+                                    onMovePlace(item.id, { direction: "up" })
+                                  )
+                                }
                                 className="rounded-lg border border-stone-200 p-1 text-stone-600 hover:bg-stone-100 disabled:opacity-35"
                                 title="위로 이동"
                               >
@@ -179,7 +196,11 @@ export function ConfirmedItinerary({
                               <button
                                 type="button"
                                 disabled={idx === dayItems.length - 1 || busyId === item.id}
-                                onClick={() => void runMove(item.id, { direction: "down" })}
+                                onClick={() =>
+                                  void runBusy(item.id, () =>
+                                    onMovePlace(item.id, { direction: "down" })
+                                  )
+                                }
                                 className="rounded-lg border border-stone-200 p-1 text-stone-600 hover:bg-stone-100 disabled:opacity-35"
                                 title="아래로 이동"
                               >
@@ -188,7 +209,7 @@ export function ConfirmedItinerary({
                               <button
                                 type="button"
                                 disabled={busyId === item.id}
-                                onClick={() => void onUnconfirm(item)}
+                                onClick={() => void runBusy(item.id, () => onUnconfirm(item))}
                                 className="rounded-lg border border-stone-200 p-1 text-stone-500 hover:bg-amber-50 hover:text-amber-700 disabled:opacity-35"
                                 title="확정 철회(투표로 되돌리기)"
                               >

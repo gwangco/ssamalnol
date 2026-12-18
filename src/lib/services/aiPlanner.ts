@@ -1,3 +1,4 @@
+import { cleanText } from "@/lib/domain/validation";
 import {
   PLACE_CATEGORY_LABELS,
   type AiItineraryDayPlan,
@@ -195,21 +196,22 @@ function validateGeminiOutput(
     return null;
   }
 
-  const summary = obj.summary.trim();
-  const conflictTip = obj.conflict_tip.trim();
-  const weatherTip = obj.weather_tip.trim();
+  const summary = cleanText(obj.summary);
+  const conflictTip = cleanText(obj.conflict_tip);
+  const weatherTip = cleanText(obj.weather_tip);
   if (!summary || !conflictTip || !weatherTip || obj.itinerary.length === 0) {
     return null;
   }
 
   const seenPlaceIds = new Set<string>();
+  const seenDays = new Set<number>();
   const validatedDays: AiItineraryDayPlan[] = [];
 
   for (const dayEntry of obj.itinerary) {
     if (!dayEntry || typeof dayEntry !== "object") return null;
     const dObj = dayEntry as Record<string, unknown>;
     const dayNum = Number(dObj.day);
-    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > dayCount) {
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > dayCount || seenDays.has(dayNum)) {
       return null;
     }
     if (typeof dObj.theme !== "string" || !Array.isArray(dObj.stops)) {
@@ -231,14 +233,15 @@ function validateGeminiOutput(
       validatedStops.push({
         place_id: matchedPlace.place_id,
         name: matchedPlace.name,
-        reason: sObj.reason.trim().slice(0, 160) || "득표와 동선 균형을 고려한 추천",
+        reason: cleanText(sObj.reason).slice(0, 160) || "득표와 동선 균형을 고려한 추천",
       });
     }
 
     if (validatedStops.length > 0) {
+      seenDays.add(dayNum);
       validatedDays.push({
         day: dayNum,
-        theme: dObj.theme.trim().slice(0, 60) || `${dayNum}일차 추천 동선`,
+        theme: cleanText(dObj.theme).slice(0, 60) || `${dayNum}일차 추천 동선`,
         stops: validatedStops,
       });
     }
