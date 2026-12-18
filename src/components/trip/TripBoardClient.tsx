@@ -118,7 +118,12 @@ export function TripBoardClient({
 
     if (!mountedRef.current) return;
 
-    if (tripErr || !freshTrip) {
+    if (tripErr) {
+      setActionError("일시적 네트워크 오류로 최신 보드 상태를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      return;
+    }
+
+    if (!freshTrip) {
       setAccessRevoked(true);
       return;
     }

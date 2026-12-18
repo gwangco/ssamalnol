@@ -20,6 +20,12 @@ interface AiPlannerPanelProps {
   onRecommendationCreated: (rec: AiRecommendation) => void;
 }
 
+function formatKstTimestamp(isoString: string): string {
+  return new Date(isoString).toLocaleString("ko-KR", {
+    timeZone: "Asia/Seoul",
+  });
+}
+
 export function AiPlannerPanel({
   tripId,
   tripStatus,
@@ -160,8 +166,8 @@ export function AiPlannerPanel({
               </span>
               <span className="text-stone-500">요청: {latest.requester_nickname}</span>
             </div>
-            <span className="text-[11px] text-stone-400">
-              {new Date(latest.created_at).toLocaleString("ko-KR")}
+            <span className="text-[11px] text-stone-400" suppressHydrationWarning>
+              {formatKstTimestamp(latest.created_at)}
             </span>
           </div>
 
@@ -236,7 +242,7 @@ export function AiPlannerPanel({
                         <span>
                           {rec.source === "gemini" ? "Gemini" : "폴백"} · {rec.requester_nickname}
                         </span>
-                        <span>{new Date(rec.created_at).toLocaleString("ko-KR")}</span>
+                        <span suppressHydrationWarning>{formatKstTimestamp(rec.created_at)}</span>
                       </div>
                       <p className="mt-1 text-stone-700">{rec.summary}</p>
                     </div>

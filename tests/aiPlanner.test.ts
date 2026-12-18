@@ -364,10 +364,23 @@ describe("aiPlanner - Gemini API 연동·스키마 검증·모델 폴백·보안
         dayCount: 2,
         places: [SAMPLE_PLACES[0]],
         votes: [],
-        weatherDays: [{ ...SAMPLE_WEATHER[0], status: "out_of_range" }],
+        weatherDays: [{ ...SAMPLE_WEATHER[0], status: "out_of_range", conditionLabel: "예보 범위 외" }],
       },
       "테스트"
     );
     expect(outOfRangeWeather.weather_tip).toContain("예보 제공 기간 외");
+
+    const failedWeather = buildFallbackItinerary(
+      {
+        tripTitle: "날씨 장애 여행",
+        destination: "강릉",
+        dayCount: 2,
+        places: [SAMPLE_PLACES[0]],
+        votes: [],
+        weatherDays: [{ ...SAMPLE_WEATHER[0], status: "out_of_range", conditionLabel: "조회 실패" }],
+      },
+      "테스트"
+    );
+    expect(failedWeather.weather_tip).toContain("날씨 서버 일시 장애");
   });
 });

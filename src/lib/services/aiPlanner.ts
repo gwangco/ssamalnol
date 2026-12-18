@@ -74,6 +74,12 @@ function toPlannerInputs(
 function buildWeatherAdvice(weatherDays: readonly WeatherDay[]): string {
   const forecastDays = weatherDays.filter((d) => d.status === "forecast");
   if (forecastDays.length === 0) {
+    const hasLookupFailure = weatherDays.some((d) =>
+      ["조회 실패", "지연됨", "위치 미확인"].includes(d.conditionLabel)
+    );
+    if (hasLookupFailure) {
+      return "날씨 서버 일시 장애로 기상 정보를 확인하지 못했습니다. 출발 전 일기예보를 확인해 실내 대안을 준비하세요.";
+    }
     return "예보 제공 기간 외 일정이므로 출발 1~2주 전 최신 일기예보를 다시 확인해 실내 대안을 확보하세요.";
   }
 
