@@ -15,7 +15,7 @@ flowchart LR
     U1["사용자 브라우저 (방장/일행/열람자)"] -->|HTTPS / App Router| NEXT["Next.js 15 (Vercel)"]
     U1 <-->|WebSocket Realtime / Auth / RPC| SUPA["Supabase (Auth · PostgreSQL · private RLS · Realtime)"]
     NEXT -->|GET /api/weather (5s 타임아웃)| METEO["Open-Meteo Geocoding & Forecast API"]
-    NEXT -->|POST /api/ai-itinerary (12s 타임아웃, 서버 키)| GEMINI["Google Gemini API (2.5-flash / 2.0-flash)"]
+    NEXT -->|POST /api/ai-itinerary (12s 타임아웃, 서버 키)| GEMINI["Google Gemini API (gemini-3.5-flash-lite 등)"]
     NEXT -->|사용자 세션 JWT로 save_ai_recommendation RPC| SUPA
 ```
 
@@ -136,7 +136,7 @@ erDiagram
 ### 3.1 라우팅·세션·404/403 경계 규칙 (`/trips/[id]`, `/auth`)
 - `/trips/[id]` 접속 시 먼저 UUID 형식을 검증한다(비정상 UUID → 즉시 `404`).
 - `trips` 조회 결과가 없을 때:
-  - **비로그인 상태**: 비공개 방이거나 미존재 방일 수 있으므로 `/auth?next=/trips/[id]` 로그인 유도 화면(또는 초대 코드 참여 안내) 표시.
+  - **비로그인 상태**: 비공개 방이거나 미존재 방일 수 있으므로 `/auth?next=/trips/[id]` 로그인 유도 안내 화면(Next.js App Router UI) 표시.
   - **로그인 비멤버 상태**: `is_public_shared=false` 비공개 방이거나 미존재 방임을 안내하고 홈에서 초대 코드로 참여할 수 있는 CTA 제공.
 - `/auth?next=...`: 반드시 `/`로 시작하고 `//`로 시작하지 않는 내부 경로만 허용(Open Redirect 차단). 이미 로그인된 사용자가 `/auth` 방문 시 안전 경로로 리다이렉트.
 
@@ -161,19 +161,19 @@ erDiagram
 
 ## 4. 역할별 권한 매트릭스 및 DB/API 보호 수단
 
-| 기능 / 액션 | `host` (`planning`) | `member` (`planning`) | 누구나 (`locked`) | 로그인 비멤버 | 비로그인 (`anon`) | DB/API 보호 수단 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| 방 보드 열람 (`is_public_shared=true`) | O | O | O | O (읽기전용) | O (읽기전용) | `private.is_trip_readable` RLS |
-| 방 보드 열람 (`is_public_shared=false`) | O | O | O | X (403안내) | X (`/auth`유도) | `private.is_trip_readable` RLS |
-| `invite_code` 조회 | O | O | O | **X** | **X** | `trip_invites` 분리 + `is_trip_member` RLS |
-| 방 잠금 / 공유 설정 변경 | O | X | O(잠금해제/공유만) | X | X | `update_trip_settings` RPC + `trips` Trigger |
-| 초대 코드로 방 참여 | N/A(이동) | N/A(이동) | **X** | O | X (`/auth` 유도) | `join_trip_by_code` RPC (`FOR SHARE`, 멱등) |
-| 장소 후보 추가 | O | O | X | X | X | `places` INSERT RLS + `enforce_place_insert_rules` |
-| 본인 `proposed` (무투표) 장소 삭제 | O | O | X | X | X | `places` DELETE RLS (`NOT EXISTS votes`) + `.select()` 검증 |
-| 투표 있는 `proposed`·기타 상태·타인 장소 삭제 | O | X | X | X | X | `places` DELETE RLS (`is_trip_host`) |
-| 장소 투표 (`+1/-1`, `proposed/voting`) | O | O | X | X | X | `votes` RLS + `enforce_vote_write_rules` Trigger(`FOR SHARE`) |
-| 장소 상태 전이 / 확정 일정 순서·일차 이동 | O | X | X | X | X | `transition_place_status` / `move_confirmed_place` RPC |
-| AI 동선 추천 요청 (`/api/ai-itinerary`) | O | O (10초 쿨다운) | X (403) | X (403) | X (401) | API Route 검증 + `save_ai_recommendation` RPC |
+| 기능 / 액션 | `host` (`planning`) | `member` (`planning`) | `host` (`locked`) | `member` (`locked`) | 로그인 비멤버 | 비로그인 (`anon`) | DB/API 보호 수단 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| 방 보드 열람 (`is_public_shared=true`) | O | O | O | O | O (읽기전용) | O (읽기전용) | `private.is_trip_readable` RLS |
+| 방 보드 열람 (`is_public_shared=false`) | O | O | O | O | X (비공개안내) | X (`/auth`유도) | `private.is_trip_readable` RLS |
+| `invite_code` 조회 | O | O | O | O | **X** | **X** | `trip_invites` 분리 + `anon` SELECT 미부여 + `is_trip_member` RLS |
+| 방 잠금 / 공유 설정 변경 | O | X | O(잠금해제/공유만) | **X** | X | X | `update_trip_settings` RPC + `trips` Trigger |
+| 초대 코드로 방 참여 | N/A(이동) | N/A(이동) | **X** | **X** | O (`planning`만) | X (`/auth` 유도) | `join_trip_by_code` RPC (`FOR SHARE`, 멱등) |
+| 장소 후보 추가 | O | O | X | X | X | X | `places` INSERT RLS + `enforce_place_insert_rules` |
+| 본인 `proposed` (무투표) 장소 삭제 | O | O | X | X | X | X | `places` DELETE RLS (`NOT EXISTS votes`) + `.select()` 검증 |
+| 투표 있는 `proposed`·기타 상태·타인 장소 삭제 | O | X | X | X | X | X | `places` DELETE RLS (`is_trip_host`) |
+| 장소 투표 (`+1/-1`, `proposed/voting`) | O | O | X | X | X | X | `votes` RLS + `enforce_vote_write_rules` Trigger(`FOR SHARE`) |
+| 장소 상태 전이 / 확정 일정 순서·일차 이동 | O | X | X | X | X | X | `transition_place_status` / `move_confirmed_place` RPC |
+| AI 동선 추천 요청 (`/api/ai-itinerary`) | O | O (10초 쿨다운) | X (403) | X (403) | X (403) | X (401) | API Route 검증 + `save_ai_recommendation` RPC |
 
 ---
 
