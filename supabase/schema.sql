@@ -562,6 +562,7 @@ language plpgsql
 security definer
 set search_path = public, extensions, private
 as $$
+#variable_conflict use_column
 declare
   v_uid uuid := auth.uid();
   v_title text := private.clean_text(p_title);
@@ -641,6 +642,7 @@ language plpgsql
 security definer
 set search_path = public, private
 as $$
+#variable_conflict use_column
 declare
   v_uid uuid := auth.uid();
   v_code text := upper(private.clean_text(p_invite_code));
